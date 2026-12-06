@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!-- "Continue with Google" button, shown inside the sign-in card.
+     It opens the Firebase Google popup and hands the resulting Firebase ID token
+     back to Streamlit, where auth.verify_google_token() checks it with Firebase. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@600&display=swap');
+  html, body { margin: 0; padding: 0; background: #0a110f; overflow: hidden; }
+  button {
+    display: flex; align-items: center; justify-content: center; gap: .65rem;
+    box-sizing: border-box; width: 100%; height: 46px; padding: 0 1rem; border-radius: 14px;
+    border: 1px solid rgba(167,243,208,.18); background: rgba(255,255,255,.04); color: #e8f1ed;
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif; font-weight: 600; font-size: 15px;
+    cursor: pointer; transition: border-color .18s, background .18s;
+  }
+  button:hover:not(:disabled) { border-color: rgba(52,211,153,.5); background: rgba(52,211,153,.07); }
+  button:focus-visible { outline: 2px solid #6ee7b7; outline-offset: -2px; }
+  button:disabled { opacity: .6; cursor: default; }
+  svg { width: 18px; height: 18px; flex: none; }
+</style>
+</head>
+<body>
+<button id="go" type="button" disabled>
+  <svg viewBox="0 0 48 48" aria-hidden="true">
+    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+  </svg>
+  <span id="label">Continue with Google</span>
+</button>
+
+<script type="module">
+  const SDK = "https://www.gstatic.com/firebasejs/10.14.1/";
+  const button = document.getElementById("go");
+  const label = document.getElementById("label");
+  let auth = null, fb = null;
+
+  // --- minimal Streamlit component protocol (no build step needed)
+  const send = (type, data = {}) =>
+    window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
+  const report = (value) =>
+    send("streamlit:setComponentValue", { value: { ...value, n: Date.now() }, dataType: "json" });
+
+  async function start(config) {
+    if (auth) return;
+    try {
+      const [{ initializeApp }, authLib] = await Promise.all([
+        import(SDK + "firebase-app.js"), import(SDK + "firebase-auth.js"),
+      ]);
+      fb = authLib;
+      auth = fb.initializeAuth(initializeApp(config), {
+        persistence: fb.inMemoryPersistence,            // the Streamlit session is the login, not the browser
+        popupRedirectResolver: fb.browserPopupRedirectResolver,
+      });
+      button.disabled = false;
+    } catch (e) {
+      label.textContent = "Google sign-in unavailable (offline?)";
+    }
+  }
+
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    label.textContent = "Waiting for Google…";
+    try {
+      const provider = new fb.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      const result = await fb.signInWithPopup(auth, provider);
+      const token = await result.user.getIdToken();
+      await fb.signOut(auth);
+      label.textContent = "Signing you in…";
+      report({ token });
+      return;                                           // stay disabled; the page is about to change
+    } catch (e) {
+      const quiet = ["auth/popup-closed-by-user", "auth/cancelled-popup-request", "auth/user-cancelled"];
+      if (!quiet.includes(e.code)) {
+        const text = e.code === "auth/popup-blocked"
+          ? "Your browser blocked the Google sign-in window. Allow pop-ups for this page and try again."
+          : e.code === "auth/unauthorized-domain"
+          ? "This address is not an authorized domain in Firebase (Authentication → Settings → Authorized domains)."
+          : e.code === "auth/operation-not-allowed"
+          ? "Google sign-in is not enabled in the Firebase console."
+          : `Google sign-in failed (${e.code || e.message}).`;
+        report({ error: text });
+      }
+    }
+    label.textContent = "Continue with Google";
+    button.disabled = false;
+  });
+
+  window.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "streamlit:render") start(event.data.args.config);
+  });
+  send("streamlit:componentReady", { apiVersion: 1 });
+  send("streamlit:setFrameHeight", { height: 46 });
+</script>
+</body>
+</html>
